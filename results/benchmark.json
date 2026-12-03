@@ -1,0 +1,56 @@
+{
+  "curve": "secp256k1",
+  "bits": 256,
+  "delta": "3/4",
+  "note": "Measured on secp256k1 with exact integer LLL. 'theory_min_sigs' is the information-theoretic floor ceil(bits/leak); practice needs roughly 1.6x that for reliable LLL recovery.",
+  "rows": [
+    {
+      "leak_bits": 64,
+      "signatures": 6,
+      "lattice_dim": 7,
+      "seconds": 0.045,
+      "success": true,
+      "theory_min_sigs": 4
+    },
+    {
+      "leak_bits": 48,
+      "signatures": 8,
+      "lattice_dim": 9,
+      "seconds": 0.113,
+      "success": true,
+      "theory_min_sigs": 6
+    },
+    {
+      "leak_bits": 40,
+      "signatures": 9,
+      "lattice_dim": 10,
+      "seconds": 0.19,
+      "success": true,
+      "theory_min_sigs": 7
+    },
+    {
+      "leak_bits": 32,
+      "signatures": 13,
+      "lattice_dim": 14,
+      "seconds": 0.915,
+      "success": true,
+      "theory_min_sigs": 8
+    },
+    {
+      "leak_bits": 28,
+      "signatures": 15,
+      "lattice_dim": 16,
+      "seconds": 1.951,
+      "success": true,
+      "theory_min_sigs": 10
+    },
+    {
+      "leak_bits": 24,
+      "signatures": 18,
+      "lattice_dim": 19,
+      "seconds": 4.538,
+      "success": true,
+      "theory_min_sigs": 11
+    }
+  ]
+}
