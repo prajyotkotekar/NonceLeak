@@ -31,7 +31,9 @@ STATE = {
     "Q": None,         # public key point
     "sigs": [],        # list[Signature]
     "leak": None,      # leaked bits used when signing (None for safe/reuse)
+    "bias": "msb",     # "msb" | "lsb" nonce bias
     "mode": None,      # "biased" | "safe" | "reuse"
+    "recovered": None, # last private key the attack pulled out (attacker side)
 }
 LOCK = threading.Lock()
 
@@ -62,17 +64,23 @@ def sigs_payload(sigs, limit=200):
 def api_generate(body):
     curve = nl.get_curve(body.get("curve", "secp256k1"))
     leak = int(body.get("leak", 32))
+    bias = body.get("bias", "msb")
+    if bias not in ("msb", "lsb"):
+        bias = "msb"
     num = int(body.get("sigs", 14))
     num = max(2, min(num, 400))
     d, Q = nl.keygen(curve)
-    sigs = nl.collect_signatures_biased(curve, d, num=num, leak_bits=leak)
+    sigs = nl.collect_signatures_biased(curve, d, num=num, leak_bits=leak,
+                                        bias=bias)
     with LOCK:
-        STATE.update(curve=curve, d=d, Q=Q, sigs=sigs, leak=leak, mode="biased")
+        STATE.update(curve=curve, d=d, Q=Q, sigs=sigs, leak=leak, bias=bias,
+                     mode="biased", recovered=None)
     return {
         "ok": True,
         "curve": curve.name,
         "bits": curve.bits,
         "leak": leak,
+        "bias": bias,
         "num": len(sigs),
         "pub_x": hexs(Q[0]),
         "pub_y": hexs(Q[1]),
@@ -84,19 +92,23 @@ def api_generate(body):
 
 def api_attack(body):
     with LOCK:
-        curve, d, Q, sigs, leak, mode = (STATE["curve"], STATE["d"], STATE["Q"],
-                                         STATE["sigs"], STATE["leak"],
-                                         STATE["mode"])
+        curve, d, Q, sigs, leak, bias, mode = (
+            STATE["curve"], STATE["d"], STATE["Q"], STATE["sigs"],
+            STATE["leak"], STATE["bias"], STATE["mode"])
     if curve is None or not sigs:
         return {"ok": False, "error": "Generate a scenario first."}
     # For safe/reuse modes we still assume the leak the UI last used (or a
     # generous guess) so the attack is a fair like-for-like comparison.
     assumed = leak if leak else 32
-    res = nl.attack(curve, sigs, leak_bits=assumed, Q=Q)
+    res = nl.attack(curve, sigs, leak_bits=assumed, Q=Q, bias=bias or "msb")
+    if res.success:
+        with LOCK:
+            STATE["recovered"] = res.recovered_d
     payload = {
         "ok": True,
         "success": bool(res.success),
         "assumed_leak": assumed,
+        "bias": bias or "msb",
         "lattice_dim": res.lattice_dim,
         "seconds": round(res.seconds, 3),
         "note": res.note,
@@ -138,7 +150,7 @@ def api_fix(body):
     num = len(sigs) if sigs else 14
     safe = nl.collect_signatures_safe(curve, d, num=num)
     with LOCK:
-        STATE.update(sigs=safe, mode="safe")  # keep same key & leak assumption
+        STATE.update(sigs=safe, mode="safe", recovered=None)  # keep key & leak
     return {
         "ok": True,
         "mode": "safe",
@@ -158,7 +170,8 @@ def api_reuse(body):
     r2, s2 = nl.sign_with_nonce(curve, d, h2, k)
     sigs = [nl.Signature(r1, s1, h1, "tx-1"), nl.Signature(r2, s2, h2, "tx-2")]
     with LOCK:
-        STATE.update(curve=curve, d=d, Q=Q, sigs=sigs, leak=None, mode="reuse")
+        STATE.update(curve=curve, d=d, Q=Q, sigs=sigs, leak=None,
+                     bias="msb", mode="reuse", recovered=None)
     return {
         "ok": True,
         "curve": curve.name,
