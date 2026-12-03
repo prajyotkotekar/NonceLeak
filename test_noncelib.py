@@ -211,6 +211,24 @@ def test_ec_edge_cases():
     check("inv_mod(0) raises", raised)
 
 
+def test_audit_offgrid_and_lsb():
+    print("Audit catches an off-grid leak and an LSB bias")
+    c = nl.SECP256K1
+    # 40 bits is not a probe anchor and only 10 signatures: the audit must
+    # still flag it (regression -- it used to over-assume the leak and miss).
+    d, Q = nl.keygen(c, d=0x00C0DEC0DE)
+    sigs = nl.collect_signatures_biased(c, d, num=10, leak_bits=40, bias="msb")
+    rep = nl.audit(c, sigs, Q=Q)
+    check("off-grid 40-bit MSB leak flagged VULNERABLE", rep.verdict == "VULNERABLE")
+    check("off-grid audit recovered correct key", rep.recovered_d == d)
+    # LSB bias must be caught too.
+    d2, Q2 = nl.keygen(c, d=0x00ABCDEF01)
+    lsb = nl.collect_signatures_biased(c, d2, num=14, leak_bits=32, bias="lsb")
+    rep2 = nl.audit(c, lsb, Q=Q2)
+    check("LSB-biased batch flagged VULNERABLE", rep2.verdict == "VULNERABLE")
+    check("LSB audit recovered correct key", rep2.recovered_d == d2)
+
+
 def main():
     t0 = time.time()
     test_ec_math()
@@ -227,6 +245,7 @@ def main():
     test_forgery()
     test_reuse_s_normalised()
     test_ec_edge_cases()
+    test_audit_offgrid_and_lsb()
     print(f"\n{PASS} passed, {FAIL} failed, in {time.time()-t0:.1f}s")
     sys.exit(1 if FAIL else 0)
 
