@@ -42,3 +42,6 @@ config.local.*
 skills-lock.json
 CLAUDE.local.md
 .mcp.json
+
+# --- Office lock files ---
+~$*
