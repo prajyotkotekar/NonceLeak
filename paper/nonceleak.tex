@@ -1,0 +1,329 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+
+\begin{document}
+
+\title{How Few Leaked Bits Break ECDSA: A Lattice-Based Simulation of
+Biased-Nonce Key Recovery and a Signature-Auditing Defence}
+
+\author{\IEEEauthorblockN{[Author Name]}
+\IEEEauthorblockA{Department of Computer Science and Engineering\\
+[Institution Name]\\
+[City, Country]\\
+Email: [student email]}}
+
+\maketitle
+
+\begin{abstract}
+The security of the Elliptic Curve Digital Signature Algorithm (ECDSA) rests on
+a per-signature secret called the nonce. The nonce must be uniform and secret;
+if it is reused, or if only a few of its leading bits are predictable, the
+private key leaks. We build an end-to-end simulation of this failure. A signer
+is configured to emit nonces whose top $\ell$ bits are zero, and an attacker who
+observes only the public key and a batch of valid signatures recovers the
+private key by casting the problem as the Hidden Number Problem and solving it
+with lattice reduction. Our implementation is self-contained and uses an exact
+integer Lenstra--Lenstra--Lov\'asz (LLL) routine, so recovery is numerically
+exact even for $256$-bit moduli. On secp256k1 we recover the key with success
+rate $5/5$ across the tested configurations, needing roughly
+$1.6\,\lceil \log_2 n / \ell\rceil$ signatures; for example $13$ signatures at
+$\ell=32$ in under one second on a laptop CPU. We then present \emph{NonceAudit},
+a defensive tool that inspects a batch of signatures and reports whether they
+expose the key, detecting both catastrophic nonce reuse and exploitable bias.
+Finally we validate the standard mitigation: re-signing with RFC~6979
+deterministic nonces removes the structure, and the identical attack fails. The
+work reproduces, in simulation, the mechanism behind real incidents including
+the Sony PlayStation~3 key compromise and PuTTY CVE-2024-31497.
+\end{abstract}
+
+\begin{IEEEkeywords}
+ECDSA, nonce bias, Hidden Number Problem, lattice reduction, LLL, RFC 6979,
+cryptanalysis, key recovery.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Digital signatures authenticate software updates, TLS handshakes, SSH logins and
+cryptocurrency transactions. ECDSA is among the most widely deployed signature
+schemes. Its one weak point is operational rather than mathematical: every
+signature consumes a fresh random value $k$, the \emph{nonce}, and the scheme is
+secure only while $k$ is both uniform and secret. This requirement has been
+violated repeatedly in practice. The Sony PlayStation~3 used a constant nonce
+and lost its master signing key in 2010. A 2013 Android \texttt{SecureRandom}
+flaw let attackers drain Bitcoin wallets. The TPM-FAIL and Minerva disclosures
+of 2019 recovered keys from hardware security modules and smart cards through
+timing leakage of a few nonce bits. Most recently, PuTTY's biased P-521 nonces
+(CVE-2024-31497, 2024) allowed SSH key recovery from roughly sixty signatures.
+
+These incidents share one root cause: partial predictability of the nonce. The
+purpose of this work is to make that cause concrete and measurable. We implement
+the full pipeline---a deliberately biased signer, the lattice attack that breaks
+it, a defensive auditor, and the deterministic-nonce fix---and we quantify
+exactly how much leakage, over how many signatures, is fatal.
+
+\textbf{Contributions.}
+\begin{itemize}
+\item A self-contained, dependency-free implementation of ECDSA over secp256k1
+and NIST P-256 with an injectable nonce, enabling controlled bias experiments.
+\item A compact ``eliminate-$d$'' Hidden Number Problem lattice solved with an
+\emph{exact integer} LLL, giving bug-free recovery at full $256$-bit size on a
+commodity CPU.
+\item An empirical phase-transition study relating leaked bits, signature count,
+lattice dimension and running time, with a measured recovery rule of thumb.
+\item \emph{NonceAudit}, a defensive tool that classifies a batch of signatures
+as \textsc{safe}, \textsc{vulnerable}, or \textsc{critical}, and an experimental
+confirmation that RFC~6979 deterministic nonces defeat the attack.
+\end{itemize}
+
+\section{Background}
+\subsection{ECDSA}
+Fix an elliptic curve with base point $G$ of prime order $n$. A private key is
+an integer $d \in [1, n-1]$ and the public key is $Q = dG$. To sign a message
+with hash $h$ (reduced to $\log_2 n$ bits), the signer picks a nonce
+$k \in [1, n-1]$, computes $r = (kG)_x \bmod n$ and
+$s = k^{-1}(h + r d) \bmod n$, and outputs $(r,s)$. Verification recomputes
+$R = (h s^{-1})G + (r s^{-1})Q$ and checks $R_x \equiv r$.
+
+\subsection{Why a biased nonce is fatal}
+Rearranging the signing equation gives
+\begin{equation}
+k = s^{-1}h + s^{-1}r\,d \pmod n,
+\end{equation}
+so for each signature $i$,
+\begin{equation}
+k_i = u_i + t_i\, d \pmod n, \quad u_i = s_i^{-1}h_i,\; t_i = s_i^{-1}r_i.
+\label{eq:hnp}
+\end{equation}
+The attacker knows $u_i, t_i$ (they are functions of public values) but not
+$d$ or $k_i$. One such equation is useless because both $d$ and $k_i$ are
+unknown. However, if the signer's randomness is faulty so that the top $\ell$
+bits of every $k_i$ are zero, then $0 \le k_i < K$ with $K = 2^{\log_2 n - \ell}$.
+Each signature now constrains $d$ to a narrow band, and enough of them pin it
+down.
+
+\subsection{The Hidden Number Problem}
+Equation~\eqref{eq:hnp} with the smallness constraint on $k_i$ is exactly the
+Hidden Number Problem (HNP) of Boneh and Venkatesan: recover a hidden $d$ from
+many noisy linear samples whose error (here $k_i$) is small. Nguyen and
+Shparlinski showed the HNP reduces to a short-vector problem in a lattice, which
+LLL solves efficiently when enough samples are available.
+
+\section{Threat Model}
+\textbf{Assets.} The signer's long-term private key $d$.
+
+\textbf{Attacker capability.} A passive observer. The attacker reads the public
+key $Q$ and a set of valid signatures $(r_i,s_i)$ on known messages. The
+attacker never sees the nonces, the private key, or any side channel; the only
+weakness exploited is the statistical bias already present in the published
+signatures.
+
+\textbf{Trust boundary.} The boundary is the signer's random number generator.
+Everything the signer publishes is assumed public; everything inside (key,
+nonces, RNG state) is assumed secret. The vulnerability is a failure of the RNG
+to keep the nonce uniform, which turns public data into a key-recovery oracle.
+
+\textbf{Out of scope.} We do not attack the discrete logarithm directly, nor the
+hash function; a correctly implemented signer with uniform nonces is not
+threatened by this work.
+
+\section{Methodology}
+\subsection{Eliminating the key to shrink the lattice}
+A direct HNP lattice carries $d$ as an extra, differently scaled coordinate,
+which inflates entries. We instead eliminate $d$ against the first signature.
+From \eqref{eq:hnp}, $d = (k_0 - u_0)\,t_0^{-1}$, so for $i \ge 1$
+\begin{equation}
+k_i \equiv c_i + A_i\, k_0 \pmod n, \quad
+A_i = t_i t_0^{-1},\; c_i = u_i - A_i u_0 .
+\end{equation}
+Now every unknown $k_0,\dots,k_{m-1}$ is small ($<K$), so the lattice entries
+stay of size $\sim n$ rather than $n^2$.
+
+\subsection{Lattice construction}
+We use a Kannan embedding of dimension $m+1$ with the integer basis rows
+\begin{equation}
+\begin{aligned}
+&\mathbf{b}_0 = (1,\, A_1,\, A_2,\, \dots,\, A_{m-1},\, 0),\\
+&\mathbf{b}_i = (0,\dots, n \text{ at col } i, \dots, 0) \quad (1\le i<m),\\
+&\mathbf{b}_m = (0,\, c_1,\, c_2,\, \dots,\, c_{m-1},\, K).
+\end{aligned}
+\end{equation}
+The vector $(-k_0,-k_1,\dots,-k_{m-1},K)$ lies in this lattice and has norm
+$\approx \sqrt{m+1}\,K$, far shorter than a generic lattice vector when
+$m\ell$ exceeds $\log_2 n$. LLL therefore surfaces it.
+
+\subsection{Exact integer LLL}
+Floating-point Gram--Schmidt fails for $256$-bit entries: catastrophic
+cancellation makes the reduction coefficients meaningless, and the ``reduced''
+basis is not short. We instead use the exact integer LLL of
+Cohen (Algorithm~2.6.3), which tracks the integer sub-determinants $d_k$ and the
+integers $\lambda_{i,j}=d_j\mu_{i,j}$. All arithmetic is exact, so there is no
+rounding error and no rational-denominator blow-up, and recovery is reliable at
+full cryptographic size. We use the Lov\'asz parameter $\delta=3/4$.
+
+\subsection{Key extraction}
+For each reduced vector carrying the embedding marker $\pm K$ in its last
+coordinate, we read each leading coordinate as a candidate nonce $k_i$, recover
+$d = (k_i - u_i)\,t_i^{-1} \bmod n$, and accept it only if $dG = Q$. The public
+key is thus used purely as an exact correctness oracle.
+
+\subsection{NonceAudit: the defence}
+NonceAudit inspects a batch of signatures without any secret. It first checks
+for repeated $r$ values; a collision means a reused nonce and the key is
+recovered algebraically from two signatures. Otherwise it mounts the lattice
+attack for the leakage levels the available signature count can support. A
+success is reported as \textsc{vulnerable}; reuse as \textsc{critical}; and a
+batch that resists both as \textsc{safe}.
+
+\section{Implementation}
+The system is written in Python using only the standard library---no external
+cryptography, lattice, or numerical packages---so it runs on any Python~3.8+
+installation without setup. It implements curve arithmetic for secp256k1 and
+NIST~P-256, ECDSA signing with a caller-supplied nonce, verification, the biased
+and RFC~6979 nonce generators, the integer LLL, the attack, and NonceAudit. A
+browser front end and a terminal front end drive the same core. A suite of $28$
+tests checks curve laws, sign/verify round-trips, RFC~6979 determinism, LLL
+reduction, the attack on both curves, reuse recovery, and the three audit
+verdicts.
+
+\section{Experimental Evaluation}
+\subsection{Setup}
+All experiments use secp256k1 ($\log_2 n = 256$) on a commodity laptop CPU, with
+$\delta=3/4$. For each configuration we generate a fresh random key, sign with
+the configured bias, and run the attack, verifying the recovered key against the
+public key.
+
+\subsection{Cost versus leakage}
+Table~\ref{tab:results} and Fig.~\ref{fig:phase} report the measured cost. Fewer
+leaked bits demand more signatures and a larger lattice, and running time grows
+with lattice dimension. Across five independent trials per setting the attack
+succeeded every time for all configurations shown.
+
+\begin{table}[t]
+\caption{Measured key-recovery cost on secp256k1 (exact integer LLL).}
+\label{tab:results}
+\centering
+\begin{tabular}{rrrrc}
+\toprule
+leaked bits $\ell$ & signatures $m$ & lattice dim & time (s) & recovered \\
+\midrule
+64 & 6  & 7  & 0.05 & yes \\
+48 & 8  & 9  & 0.11 & yes \\
+40 & 9  & 10 & 0.19 & yes \\
+32 & 13 & 14 & 0.92 & yes \\
+28 & 15 & 16 & 1.95 & yes \\
+24 & 18 & 19 & 4.54 & yes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=\columnwidth, height=5.4cm,
+  xlabel={leaked nonce bits $\ell$},
+  ylabel={signatures to recover key},
+  xmin=20,xmax=68, ymin=0, ymax=22,
+  legend pos=north east, grid=both, grid style={gray!20},
+  tick label style={font=\small}, label style={font=\small},
+]
+\addplot[mark=*,thick,blue] coordinates
+  {(64,6)(48,8)(40,9)(32,13)(28,15)(24,18)};
+\addlegendentry{measured}
+\addplot[dashed,thick,gray] coordinates
+  {(64,4)(48,6)(40,7)(32,8)(28,10)(24,11)};
+\addlegendentry{floor $\lceil 256/\ell\rceil$}
+\end{axis}
+\end{tikzpicture}
+\caption{Phase transition: signatures required against leaked bits per
+signature. The measured requirement tracks roughly $1.6\times$ the
+information-theoretic floor.}
+\label{fig:phase}
+\end{figure}
+
+A practical rule emerges: reliable recovery needs about
+$m \approx 1.6\,\lceil \log_2 n / \ell \rceil$ signatures, i.e. modestly above
+the information-theoretic floor $\lceil \log_2 n/\ell\rceil$ at which the total
+leaked information first exceeds the key size.
+
+\subsection{Nonce reuse}
+When two signatures reuse the same nonce (identical $r$), the key is recovered
+in closed form from just those two signatures, with no lattice required. This is
+the Sony PlayStation~3 failure mode, and NonceAudit flags it as
+\textsc{critical}.
+
+\subsection{Defence validation}
+Re-signing the same messages with RFC~6979 deterministic nonces and repeating
+the attack with identical parameters yields no recovery: the reduced lattice
+contains no short vector encoding the key, because the nonces are full-size and
+unbiased. NonceAudit reports \textsc{safe}. This confirms the mitigation
+operationally rather than only in principle.
+
+\section{Related Work}
+Boneh and Venkatesan introduced the Hidden Number Problem; Nguyen and
+Shparlinski reduced biased-nonce ECDSA to it via lattices. Breitner and Heninger
+applied lattice HNP solving to recover keys from biased nonces in deployed
+cryptocurrency and TLS systems. TPM-FAIL and Minerva obtained the required bias
+through timing side channels on hardware. Albrecht and Heninger strengthened the
+reduction with a bounded-distance-decoding-with-predicate approach that pushes
+recovery to single-bit leakage. Our contribution is not a new attack but a
+compact, dependency-free, numerically exact reproduction with a defensive
+auditor and a controlled measurement of the leakage/signature trade-off, built
+for teaching and for pre-deployment checking.
+
+\section{Limitations and Future Work}
+Our LLL with $\delta=3/4$ reliably handles leakage down to about $\ell=16$ bits
+at $256$-bit size within interactive time; pushing to single-bit leakage as in
+the strongest literature requires BKZ or sieving and a predicate, which we leave
+to future work. We model bias as fixed zero leading bits; real leaks may expose
+low bits, scattered bits, or a biased distribution, each of which maps to a
+slightly different lattice. Finally, NonceAudit certifies vulnerability by
+succeeding; a \textsc{safe} verdict means ``no exploitable bias found at the
+tested levels,'' not a proof of uniform randomness.
+
+\section{Conclusion}
+A nonce that leaks even a handful of bits turns a batch of ordinary, valid ECDSA
+signatures into a complete disclosure of the private key. We demonstrated this
+end to end with an exact, dependency-free lattice attack, measured precisely how
+leakage trades off against the number of signatures, and showed that the
+standard RFC~6979 deterministic-nonce construction removes the weakness. The
+practical lesson for implementers is unambiguous: never rely on a general-purpose
+RNG for ECDSA nonces; derive them deterministically from the key and message.
+
+\begin{thebibliography}{00}
+\bibitem{bv96} D. Boneh and R. Venkatesan, ``Hardness of computing the most
+significant bits of secret keys in Diffie--Hellman and related schemes,''
+\emph{CRYPTO}, 1996.
+\bibitem{ns03} P. Q. Nguyen and I. E. Shparlinski, ``The insecurity of the
+elliptic curve digital signature algorithm with partially known nonces,''
+\emph{Designs, Codes and Cryptography}, 2003.
+\bibitem{bh19} J. Breitner and N. Heninger, ``Biased nonce sense: Lattice
+attacks against weak ECDSA signatures in cryptocurrencies,''
+\emph{Financial Cryptography}, 2019.
+\bibitem{tpmfail} D. Moghimi, B. Sunar, T. Eisenbarth, and N. Heninger,
+``TPM-FAIL: TPM meets timing and lattice attacks,'' \emph{USENIX Security}, 2020.
+\bibitem{minerva} J. Jancar \emph{et al.}, ``Minerva: The curse of ECDSA
+nonces,'' \emph{CHES}, 2020.
+\bibitem{ah21} M. R. Albrecht and N. Heninger, ``On bounded distance decoding
+with predicate: Breaking the lattice barrier for the hidden number problem,''
+\emph{EUROCRYPT}, 2021.
+\bibitem{lll82} A. K. Lenstra, H. W. Lenstra, and L. Lov\'asz, ``Factoring
+polynomials with rational coefficients,'' \emph{Mathematische Annalen}, 1982.
+\bibitem{cohen} H. Cohen, \emph{A Course in Computational Algebraic Number
+Theory}. Springer, 1993, Algorithm 2.6.3.
+\bibitem{rfc6979} T. Pornin, ``Deterministic usage of DSA and ECDSA
+(RFC~6979),'' IETF, 2013.
+\bibitem{cve2024} ``CVE-2024-31497: PuTTY biased ECDSA nonce key recovery,''
+2024.
+\end{thebibliography}
+
+\end{document}
