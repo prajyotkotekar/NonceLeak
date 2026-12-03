@@ -94,10 +94,26 @@ has attack + defence + measurable results, and runs on a normal laptop.
 | `paper/nonceleak.tex` | IEEE LaTeX paper (Overleaf-ready, pgfplots chart) | DONE |
 | `paper/nonceleak.docx` | Word version of the paper | DONE, validated |
 | `paper/build/` | docx-js build tool (needs `npm install docx` to regen) | dev only |
+| `presentation/NonceLeak_Presentation.pptx` | 12-slide deck for the viva, with speaker notes | DONE, validated |
 
 ---
 
 ## 4. Progress log (newest first)
+
+- **Task 8 — presentation:** Built a 12-slide PowerPoint for the professor:
+  `presentation/NonceLeak_Presentation.pptx` (16:9, theme + layouts + sections,
+  speaker notes on every slide, validated, visually checked slide by slide via
+  PowerPoint export). Flow: title, project overview, ECDSA signing, problem
+  statement (biased nonce bit-strip figure), real incidents timeline, HNP/LLL
+  attack, workflow (attack path + defence path), architecture/functions, live-demo
+  screenshots (real captures of the web UI), results chart + stat tiles (from
+  `results/benchmark.json`), defence (NonceAudit + RFC 6979 + advantages), use
+  cases / where / why / thank-you. User asked for the technical terms on the
+  slides (ECDSA, nonce k, HNP, Kannan embedding, LLL, RFC 6979 HMAC-DRBG), so the
+  slides use them; the plain-language explanation lives in the speaker notes.
+  Title slide has no author names; add them before presenting. The build script
+  lived in the scratchpad (needs npm react-icons/sharp), so to change the deck
+  edit the .pptx directly or rebuild from scratch.
 
 - **Task 7 — review, bug-fix, features, frontend redesign:** Swept the whole
   project. Fixed real bugs: `inv_mod(0)` now raises instead of returning a wrong
