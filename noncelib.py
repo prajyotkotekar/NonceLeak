@@ -11,11 +11,15 @@ runs on any Python 3.8+ with no installation step.
 It provides, from scratch and fully tested:
   * Elliptic-curve arithmetic over a prime field (secp256k1, NIST P-256).
   * ECDSA key generation, signing (with an *injectable* nonce), verification.
-  * A deliberately vulnerable signer whose nonce leaks its top `leak` bits (= 0).
+  * A deliberately vulnerable signer whose nonce leaks `leak` bits, either at
+    the top (MSB bias, as in PuTTY CVE-2024-31497) or at the bottom (LSB bias,
+    as produced by truncating RNGs and some hardware token drivers).
   * A safe RFC-6979 deterministic-nonce signer (the fix).
   * Construction of the Hidden Number Problem (HNP) lattice.
-  * An exact (rational, bug-free) LLL lattice-reduction routine.
-  * The attack: recover the private key from public signatures alone.
+  * An exact integer LLL lattice-reduction routine.
+  * The attack: recover the private key from public signatures alone, with
+    retries at a stronger reduction parameter and a rotated pivot.
+  * Forgery: sign an attacker-chosen message with the recovered key.
   * NonceAudit: inspect a set of signatures and report whether they are safe.
 
 Nothing here is faked: the attack actually performs lattice reduction and
@@ -89,6 +93,8 @@ Point = Optional[Tuple[int, int]]   # None represents the identity (point at inf
 
 def inv_mod(x: int, m: int) -> int:
     """Modular inverse using Python's built-in (Python 3.8+)."""
+    if x % m == 0:
+        raise ZeroDivisionError("0 has no inverse modulo %d" % m)
     return pow(x % m, -1, m)
 
 
@@ -102,6 +108,8 @@ def point_add(c: Curve, P: Point, Q: Point) -> Point:
     if x1 == x2 and (y1 + y2) % c.p == 0:
         return None  # P + (-P) = identity
     if P == Q:
+        if y1 % c.p == 0:
+            return None  # 2*P = O for a point of order 2
         # point doubling
         lam = (3 * x1 * x1 + c.a) * inv_mod(2 * y1, c.p) % c.p
     else:
@@ -146,8 +154,11 @@ def hash_msg(c: Curve, message: bytes) -> int:
     """ECDSA message digest: SHA-256 truncated to the bit-length of n, mod n."""
     digest = hashlib.sha256(message).digest()
     z = int.from_bytes(digest, "big")
-    # Truncate to n's bit length (standard ECDSA leftmost-bits rule)
-    excess = z.bit_length() - c.bits
+    # Keep the leftmost c.bits bits of the digest (FIPS 186-4 sec. 6.4). The
+    # shift must be driven by the digest LENGTH, not by z.bit_length(): a digest
+    # that happens to start with a zero bit must still be shifted by the same
+    # amount, or two messages would be truncated inconsistently.
+    excess = len(digest) * 8 - c.bits
     if excess > 0:
         z >>= excess
     return z % c.n
@@ -308,8 +319,9 @@ def lll_reduce(basis: List[List[int]],
     """
     Exact INTEGER LLL reduction (Cohen, "A Course in Computational Algebraic
     Number Theory", Algorithm 2.6.3). `delta` is the Lovász parameter as an
-    exact rational (numerator, denominator); the default 99/100 gives strong
-    reduction. Must satisfy 1/4 < delta < 1.
+    exact rational (numerator, denominator). The default 3/4 is the classic
+    value and is the fastest; 99/100 reduces harder and succeeds on a few
+    borderline lattices that 3/4 misses. Must satisfy 1/4 < delta < 1.
 
     Works entirely in exact integer arithmetic via integer Gram-Schmidt
     (tracking the integers d_k = det of the leading Gram submatrix and
@@ -530,20 +542,36 @@ def _detect_nonce_reuse(sigs: List[Signature]) -> Optional[Tuple[int, int]]:
     return None
 
 
-def recover_from_reuse(c: Curve, s1: Signature, s2: Signature) -> Optional[int]:
-    """If two signatures reuse the nonce (same r), recover d algebraically."""
+def recover_from_reuse(c: Curve, s1: Signature, s2: Signature,
+                       Q: Point = None) -> Optional[int]:
+    """
+    If two signatures reuse the nonce (same r), recover d algebraically.
+
+    Subtracting s_i*k = h_i + r*d for the two signatures cancels d:
+        k = (h1 - h2) / (s1 - s2)  mod n
+    and then  d = (s1*k - h1) / r  mod n.
+
+    Libraries that normalise s to min(s, n - s) can flip the sign of one
+    signature, which makes the plain subtraction fail, so the negated form is
+    tried as well. When `Q` is given the result is checked against it.
+    """
     n = c.n
-    num = (s1.s * s2.h - s2.s * s1.h) % n
-    den = (s2.s * s1.r - s1.s * s2.r) % n  # r1 == r2 here
-    if den == 0:
+    if s1.r % n != s2.r % n or s1.r % n == 0:
         return None
-    # k = (h1 - h2) / (s1 - s2)
-    kden = (s1.s - s2.s) % n
-    if kden == 0:
-        return None
-    k = ((s1.h - s2.h) * inv_mod(kden, n)) % n
-    d = ((s1.s * k - s1.h) * inv_mod(s1.r, n)) % n
-    return d if 1 <= d < n else None
+    for s2s in (s2.s % n, (-s2.s) % n):
+        kden = (s1.s - s2s) % n
+        if kden == 0:
+            continue
+        k = ((s1.h - s2.h) * inv_mod(kden, n)) % n
+        if k == 0:
+            continue
+        d = ((s1.s * k - s1.h) * inv_mod(s1.r, n)) % n
+        if not (1 <= d < n):
+            continue
+        if Q is not None and scalar_mul(c, d, generator(c)) != Q:
+            continue
+        return d
+    return None
 
 
 def _leak_candidates(c: Curve, m: int) -> List[int]:
