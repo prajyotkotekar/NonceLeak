@@ -17,6 +17,14 @@ Both the top-bit bias (the PuTTY shape) and the bottom-bit bias (truncating RNG
 wrappers) are covered, and nonce reuse (the PS3 shape) is recovered algebraically
 from two signatures.
 
+## Get the code
+
+```
+git clone https://github.com/prajyotkotekar/NonceLeak.git
+cd NonceLeak
+py test_noncelib.py
+```
+
 ## No installation needed
 
 Everything uses the **Python standard library only** (Python 3.8+). No `pip
@@ -107,3 +115,8 @@ This is an educational demonstration on keys generated locally for the demo. It
 does not attack anyone else's keys, and the only "defence bypassed" is a nonce
 bias we deliberately introduce. The defensive takeaway is real: always use
 RFC 6979 (or RFC 8032 / Ed25519) deterministic nonces.
+
+## License
+
+Released under the [MIT License](LICENSE).
+
