@@ -143,6 +143,74 @@ def test_audit_vulnerable():
     check("audit recovered correct key", rep.recovered_d == d)
 
 
+def test_lsb_bias_attack():
+    print("Lattice attack on LSB-biased nonces (secp256k1)")
+    c = nl.SECP256K1
+    d, Q = nl.keygen(c, d=0x0BADC0DE55AA55AA)
+    sigs = nl.collect_signatures_biased(c, d, num=14, leak_bits=32, bias="lsb")
+    check("every LSB nonce is a multiple of 2^32",
+          all(s.k % (1 << 32) == 0 for s in sigs))
+    res = nl.attack(c, sigs, leak_bits=32, Q=Q, bias="lsb")
+    check("LSB-bias key recovered", res.success and res.recovered_d == d)
+    # The wrong bias model must NOT spuriously recover the key.
+    wrong = nl.attack(c, sigs, leak_bits=32, Q=Q, bias="msb", max_attempts=1)
+    check("MSB model on LSB data does not recover", not wrong.success)
+
+
+def test_estimate_signatures():
+    print("Signature-count estimator")
+    c = nl.SECP256K1
+    check("more leak -> fewer sigs",
+          nl.estimate_signatures(c, 64) < nl.estimate_signatures(c, 16))
+    check("floor respected (>= ceil(bits/leak))",
+          nl.estimate_signatures(c, 32) >= (c.bits + 31) // 32)
+    check("never below 3", nl.estimate_signatures(c, 200) >= 3)
+
+
+def test_forgery():
+    print("Forgery with a recovered key")
+    c = nl.SECP256K1
+    d, Q = nl.keygen(c)
+    sigs = nl.collect_signatures_biased(c, d, num=14, leak_bits=32)
+    res = nl.attack(c, sigs, leak_bits=32, Q=Q)
+    check("attack recovered key (precondition)", res.success)
+    forged = nl.forge_signature(c, res.recovered_d, b"send 1000 coins to mallory")
+    check("forged signature verifies under victim public key",
+          nl.verify(c, Q, forged.h, forged.r, forged.s))
+
+
+def test_reuse_s_normalised():
+    print("Nonce reuse survives low-s normalisation")
+    c = nl.SECP256K1
+    d, Q = nl.keygen(c, d=0x7777AAAA7777)
+    h1 = nl.hash_msg(c, b"alpha")
+    h2 = nl.hash_msg(c, b"beta")
+    k = 0x1234567
+    r1, s1 = nl.sign_with_nonce(c, d, h1, k)
+    r2, s2 = nl.sign_with_nonce(c, d, h2, k)
+    s2 = c.n - s2  # a BIP-62 / low-s library would store this instead
+    sig1 = nl.Signature(r1, s1, h1, "alpha")
+    sig2 = nl.Signature(r2, s2, h2, "beta")
+    rec = nl.recover_from_reuse(c, sig1, sig2, Q=Q)
+    check("key recovered despite flipped s", rec == d)
+
+
+def test_ec_edge_cases():
+    print("EC arithmetic edge cases")
+    c = nl.SECP256K1
+    G = nl.generator(c)
+    # P + (-P) = O
+    negG = (G[0], (-G[1]) % c.p)
+    check("P + (-P) = O", nl.point_add(c, G, negG) is None)
+    # inv_mod(0) must raise rather than silently return a wrong value
+    raised = False
+    try:
+        nl.inv_mod(0, c.n)
+    except ZeroDivisionError:
+        raised = True
+    check("inv_mod(0) raises", raised)
+
+
 def main():
     t0 = time.time()
     test_ec_math()
@@ -154,6 +222,11 @@ def main():
     test_audit_reuse()
     test_audit_safe()
     test_audit_vulnerable()
+    test_lsb_bias_attack()
+    test_estimate_signatures()
+    test_forgery()
+    test_reuse_s_normalised()
+    test_ec_edge_cases()
     print(f"\n{PASS} passed, {FAIL} failed, in {time.time()-t0:.1f}s")
     sys.exit(1 if FAIL else 0)
 
