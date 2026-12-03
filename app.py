@@ -184,6 +184,31 @@ def api_reuse(body):
     }
 
 
+def api_forge(body):
+    """Forge a signature on an attacker-chosen message with the recovered key.
+
+    This is the point of the whole attack: once the private key is out, the
+    attacker can sign anything and it verifies under the victim's public key.
+    """
+    with LOCK:
+        curve, Q, recovered = STATE["curve"], STATE["Q"], STATE["recovered"]
+    if curve is None:
+        return {"ok": False, "error": "Generate a scenario first."}
+    if recovered is None:
+        return {"ok": False, "error": "Run the attack first to recover the key."}
+    message = str(body.get("message", "")).strip() or "Pay 1000 coins to the attacker"
+    message = message[:140]
+    sig = nl.forge_signature(curve, recovered, message.encode("utf-8"))
+    valid = nl.verify(curve, Q, sig.h, sig.r, sig.s)
+    return {
+        "ok": True,
+        "message": message,
+        "r": hexs(sig.r),
+        "s": hexs(sig.s),
+        "valid": bool(valid),
+    }
+
+
 def api_benchmark(body):
     path = os.path.join(HERE, "results", "benchmark.json")
     if os.path.exists(path):
@@ -198,6 +223,7 @@ ROUTES = {
     "/api/audit": api_audit,
     "/api/fix": api_fix,
     "/api/reuse": api_reuse,
+    "/api/forge": api_forge,
     "/api/benchmark": api_benchmark,
 }
 
