@@ -22,3 +22,23 @@ desktop.ini
 .vscode/
 .idea/
 *.swp
+
+# --- Secrets / credentials: never commit these ---
+.env
+.env.*
+*.pem
+*.key
+*credentials*.json
+*secret*
+!noncelib.py
+!**/noncelib.py
+config.local.*
+*.local.json
+
+# --- Claude Code tooling: not part of the project itself ---
+.claude/
+.agents/
+.claude-plugin/
+skills-lock.json
+CLAUDE.local.md
+.mcp.json
