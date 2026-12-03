@@ -50,6 +50,20 @@ has attack + defence + measurable results, and runs on a normal laptop.
 - **Demo default:** secp256k1, leak = 32 bits, m = 14 signatures -> ~1.5 s.
 - **Frontend decision:** build BOTH a web UI (primary, impressive for professor)
   and a terminal demo (fallback that needs nothing). Same real crypto under both.
+- **Bias direction (added Task 7):** the leaky signer supports MSB bias (top
+  bits zero, the PuTTY shape) and LSB bias (bottom bits zero, from truncating
+  RNG wrappers). The LSB case is folded into the same lattice by multiplying the
+  HNP coefficients by the inverse of 2^leak, so there is one attack, not two.
+- **Forgery (added Task 7):** once the key is recovered, `forge_signature`
+  signs an attacker-chosen message (RFC 6979 nonce) that verifies under the
+  victim's public key. This is the real-world impact and is shown in both UIs.
+- **Attack retries:** `attack` retries with a rotated pivot and delta 99/100 if
+  the cheap delta 3/4 pass misses; the first pass still returns immediately when
+  it works, so the common case is unchanged.
+- **Audit leak-probing:** probes an ascending ladder (step 8) from the smallest
+  feasible leak and stops at the first hit. Under-assuming the leak still
+  recovers, so the ladder need not hit the exact value. This fixed a real bug
+  where an off-grid leak (e.g. 40 bits / 10 sigs) was wrongly reported SAFE.
 
 ### Measured timing (secp256k1, delta=3/4, 100% success)
 | leaked bits | signatures | lattice dim | time |
@@ -67,8 +81,8 @@ has attack + defence + measurable results, and runs on a normal laptop.
 
 | File | Purpose | Status |
 |---|---|---|
-| `noncelib.py` | Core: EC math, ECDSA, RFC6979, integer LLL, attack, audit | DONE, tested |
-| `test_noncelib.py` | 28 correctness tests (stdlib, no pytest) | DONE, 28/28 pass |
+| `noncelib.py` | Core: EC math, ECDSA, RFC6979, integer LLL, attack, forgery, audit | DONE, tested |
+| `test_noncelib.py` | 43 correctness tests (stdlib, no pytest) | DONE, 43/43 pass |
 | `debug_attack.py` | Dev script: timing of attack across params | dev only |
 | `reliability.py` | Dev script: multi-trial success-rate sweep | dev only |
 | `demo_terminal.py` | Terminal story demo (fallback for the viva) | DONE, runs |
@@ -84,6 +98,24 @@ has attack + defence + measurable results, and runs on a normal laptop.
 ---
 
 ## 4. Progress log (newest first)
+
+- **Task 7 — review, bug-fix, features, frontend redesign:** Swept the whole
+  project. Fixed real bugs: `inv_mod(0)` now raises instead of returning a wrong
+  value; point doubling handles the order-2 (y=0) case; the ECDSA hash
+  truncation is driven by the digest length, not the value's bit length, so two
+  messages can never be truncated inconsistently; nonce-reuse recovery now
+  survives low-s (BIP-62) normalisation and verifies against the public key; and
+  the audit's leak-probing bug (off-grid leaks wrongly reported SAFE) is fixed.
+  New features: LSB nonce bias alongside MSB (one folded lattice), signature
+  forgery with the recovered key, `estimate_signatures` helper, and attack
+  retries (rotated pivot + delta 99/100). Web backend gained a `bias` option on
+  generate and a `/api/forge` endpoint. Tests grew 28 -> 43, all pass (~30 s).
+  Redesigned the web UI (index.html + style.css + app.js) into a restrained
+  security-tool look: paper/ink light theme and slate dark theme, one signal
+  colour per state, no emoji or gradients, sentence-case headings, humanised
+  copy, plus the bias selector and a forgery panel. All API endpoints
+  re-verified in-process; static assets serve 200. The paper (both formats) was
+  left untouched so .tex and .docx stay in sync; see "next steps" to extend it.
 
 - **Task 6 — paper:** Wrote the technical paper in BOTH formats the user asked
   for: `paper/nonceleak.tex` (IEEEtran, with an embedded pgfplots phase-transition
@@ -115,8 +147,11 @@ Word paper. Eng. `eli5` was used to explain the four candidate topics; `docx`
 skill used to build the Word paper.
 
 ### Possible next steps if asked
+- Extend the paper (both .tex and .docx together) to describe the LSB bias
+  reduction and the forgery step now in the code, so all deliverables match.
+  Regenerating the .docx needs `npm install docx` under `paper/build/`.
 - Add a figure image to the .docx (needs matplotlib or LibreOffice, not present).
-- Extend attack to single-bit leakage (needs BKZ/sieving — out of current scope).
+- Extend attack to single-bit leakage (needs BKZ/sieving, out of current scope).
 - Add P-521 curve to match the exact PuTTY CVE.
 - Fill in author name / institution placeholders in both papers before submission.
 
