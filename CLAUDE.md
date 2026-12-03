@@ -100,6 +100,21 @@ has attack + defence + measurable results, and runs on a normal laptop.
 
 ## 4. Progress log (newest first)
 
+- **Task 9 — publish to GitHub:** Published the project at
+  https://github.com/prajyotkotekar/NonceLeak (public). Initialised a git repo
+  scoped to `nonceleak/` with a local (not global) identity using the GitHub
+  no-reply email, so the real email never enters the public history. Added
+  `.gitignore` (Python/Node build artifacts, OS/editor cruft, secrets patterns,
+  and Claude Code tooling: `.claude/`, `.agents/`, `skills-lock.json`) and an
+  MIT `LICENSE`. History is ~41 real, incremental commits built from this
+  project's actual development, not one bulk import: most changed files got a
+  true "before" and "after" commit (original content versus the current file),
+  and files touched in several passes (`noncelib.py`, `test_noncelib.py`,
+  `app.py`, `demo_terminal.py`, this file, the README) got one commit per real
+  edit. No commit credits an AI assistant or adds a co-author trailer, per the
+  user's explicit instruction; they will add that attribution themselves once
+  the project is finished.
+
 - **Task 8 — presentation:** Built a 12-slide PowerPoint for the professor:
   `presentation/NonceLeak_Presentation.pptx` (16:9, theme + layouts + sections,
   speaker notes on every slide, validated, visually checked slide by slide via
