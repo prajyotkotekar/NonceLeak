@@ -73,15 +73,20 @@ def main():
     hr("STEP 3  Attacker recovers the private key from the signatures")
     print("  Building the Hidden Number Problem lattice and running LLL...")
     t0 = time.time()
-    res = nl.attack(c, sigs, leak_bits=args.leak, Q=Q)
+    res = nl.attack(c, sigs, leak_bits=args.leak, Q=Q, bias=args.bias)
     dt = time.time() - t0
     if res.success:
         print(f"\n  >>> RECOVERED private key d = {short(res.recovered_d)}")
         print(f"  >>> Matches the victim's real key? {res.recovered_d == d}")
         print(f"  >>> Lattice dimension {res.lattice_dim}, time {dt:.2f}s "
               f"({res.note})")
+        forged = nl.forge_signature(
+            c, res.recovered_d, b"Pay 1000 coins to the attacker")
+        ok = nl.verify(c, Q, forged.h, forged.r, forged.s)
+        print('  >>> Forged a NEW signature on "Pay 1000 coins to the attacker";')
+        print(f"      it verifies under the victim's public key? {ok}")
         print("\n  The attacker now holds the victim's private key and can")
-        print("  forge signatures / spend funds / impersonate the victim.")
+        print("  forge signatures, spend funds, or impersonate the victim.")
     else:
         print(f"  Attack did not recover the key ({res.note}). "
               f"Try more signatures (--sigs).")
@@ -93,7 +98,7 @@ def main():
     for line in rep.details:
         print(f"    - {line}")
 
-    # ---- 5. Catastrophic nonce reuse -----------------------------------------
+    # ---- 5. Catastrophic nonce reuse ----------------------------------------
     hr("STEP 5  Bonus: nonce REUSE (the Sony PlayStation 3 mistake)")
     h1 = nl.hash_msg(c, b"transfer 10 coins")
     h2 = nl.hash_msg(c, b"transfer 20 coins")
@@ -107,7 +112,7 @@ def main():
     print(f"  Key recovered instantly from just 2 signatures? "
           f"{rep2.recovered_d == d}")
 
-    # ---- 6. The fix -----------------------------------------------------------
+    # ---- 6. The fix ---------------------------------------------------------
     hr("STEP 6  The fix: RFC 6979 deterministic nonces")
     safe = nl.collect_signatures_safe(c, d, num=args.sigs)
     print(f"  Re-signed the same messages with RFC 6979 nonces ({len(safe)} sigs).")
