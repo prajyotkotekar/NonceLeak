@@ -1,0 +1,152 @@
+# CLAUDE.md — NonceLeak project context
+
+> **Read this file first at the start of every task.** It is the running
+> context for the project: what we are building, decisions made, progress, and
+> which skill to use for which job. Update it at the end of each task / prompt.
+
+---
+
+## 1. What this project is
+
+**Topic (chosen):** *NonceLeak* — Lattice-based recovery of ECDSA private keys
+from biased (partially-leaked) signature nonces, plus a defensive auditing tool.
+
+**Paper title:** *"How Few Leaked Bits Break ECDSA: A Lattice-Based Simulation
+of Biased-Nonce Key Recovery and a Signature-Auditing Defence."*
+
+**Course context:** College CNS (Cryptography & Network Security) internal
+project worth 20 marks. Deliverable = working demo + technical paper. This is a
+*demonstration* of a real-world attack/defence, not a production product.
+
+**The idea in one line:** ECDSA signing uses a secret random number (the
+"nonce", k) once per signature. If k is even slightly predictable (a few top
+bits always zero, or reused), an attacker who sees only the *public* signatures
+can recover the *private* key by modelling it as the Hidden Number Problem and
+solving it with lattice reduction (LLL). The fix is RFC 6979 deterministic
+nonces. Real cases: Sony PS3 (2010), Android Bitcoin wallets (2013), TPM-FAIL &
+Minerva (2019), PuTTY CVE-2024-31497 (2024).
+
+**Why this topic:** unique in the class (nobody else does signatures/lattices),
+rests on peer-reviewed work (Breitner & Heninger 2019; Nguyen–Shparlinski),
+has attack + defence + measurable results, and runs on a normal laptop.
+
+---
+
+## 2. Key technical decisions (do not re-litigate)
+
+- **Zero third-party dependencies.** Everything uses the Python standard library
+  only. No pip install, no fpylll, no SageMath. Reason: bullet-proof for a live
+  demo on Windows; eliminates environment/setup bugs.
+- **No GPU / no Kaggle.** Lattice attacks are CPU-only. (GPU was for a different
+  candidate topic that we did NOT choose.)
+- **Python:** target the standard Windows Python (`py`, 3.13). Code is 3.8+ safe.
+- **LLL:** exact **integer** LLL (Cohen, Alg. 2.6.3), delta = 3/4. Chosen after
+  float Gram-Schmidt failed (catastrophic cancellation at 256-bit entries) and
+  exact-rational LLL was too slow. Integer LLL is exact AND fast enough.
+- **Lattice:** compact "eliminate-d" Kannan embedding (entries ~2^256, dim m+1),
+  ~4x faster than the naive n^2-scaled construction.
+- **Reliability rule of thumb:** need about `m >= 1.6 * bits / leak` signatures
+  for 100% recovery with delta=3/4. Verified by a 5-trial sweep (all 5/5).
+- **Demo default:** secp256k1, leak = 32 bits, m = 14 signatures -> ~1.5 s.
+- **Frontend decision:** build BOTH a web UI (primary, impressive for professor)
+  and a terminal demo (fallback that needs nothing). Same real crypto under both.
+
+### Measured timing (secp256k1, delta=3/4, 100% success)
+| leaked bits | signatures | lattice dim | time |
+|---|---|---|---|
+| 64 | 6  | 7  | 0.05 s |
+| 48 | 8  | 9  | 0.14 s |
+| 32 | 12–14 | 13–15 | 0.8–1.6 s |
+| 24 | 18 | 19 | ~4 s |
+| 20 | 22 | 23 | ~10 s |
+| 16 | 28 | 29 | ~27 s |
+
+---
+
+## 3. Files
+
+| File | Purpose | Status |
+|---|---|---|
+| `noncelib.py` | Core: EC math, ECDSA, RFC6979, integer LLL, attack, audit | DONE, tested |
+| `test_noncelib.py` | 28 correctness tests (stdlib, no pytest) | DONE, 28/28 pass |
+| `debug_attack.py` | Dev script: timing of attack across params | dev only |
+| `reliability.py` | Dev script: multi-trial success-rate sweep | dev only |
+| `demo_terminal.py` | Terminal story demo (fallback for the viva) | DONE, runs |
+| `app.py` | stdlib http.server backend + JSON API | DONE, all endpoints verified |
+| `templates/index.html` + `static/` | Web UI | DONE, IDs verified |
+| `results/benchmark.json` | Precomputed phase-transition data for the chart | DONE |
+| `README.md` | How to run | DONE |
+| `run_web.bat`, `run_terminal.bat` | One-click launchers | DONE |
+| `paper/nonceleak.tex` | IEEE LaTeX paper (Overleaf-ready, pgfplots chart) | DONE |
+| `paper/nonceleak.docx` | Word version of the paper | DONE, validated |
+| `paper/build/` | docx-js build tool (needs `npm install docx` to regen) | dev only |
+
+---
+
+## 4. Progress log (newest first)
+
+- **Task 6 — paper:** Wrote the technical paper in BOTH formats the user asked
+  for: `paper/nonceleak.tex` (IEEEtran, with an embedded pgfplots phase-transition
+  figure, compiles on Overleaf with no extra files) and `paper/nonceleak.docx`
+  (generated via docx-js, validated: zip OK, all sections + Table I + references
+  present). Content is grounded in our real measured results.
+- **Task 5 — web app:** Built `app.py` (stdlib http.server, threaded) + web UI
+  (`templates/index.html`, `static/style.css`, `static/app.js`). Verified every
+  endpoint with curl: generate/attack/audit/fix/reuse/benchmark, on both curves.
+  Attack succeeds + matches key; fix -> attack fails + SAFE; reuse -> CRITICAL.
+  JS element IDs checked against HTML. README + .bat launchers added.
+- **Task 4 — terminal demo + benchmark:** `demo_terminal.py` runs all 6 steps
+  end to end; `gen_benchmark.py` wrote `results/benchmark.json` (6 points, all
+  recover).
+- **Task 3 — core library:** Implemented and fully tested `noncelib.py`
+  (EC arithmetic for secp256k1 & P-256, ECDSA sign/verify with injectable
+  nonce, biased + RFC6979 nonce generators, integer LLL, HNP lattice attack,
+  NonceAudit with reuse/vulnerable/safe verdicts). Fixed two issues found by
+  testing: float LLL -> exact integer LLL; naive lattice -> compact lattice.
+  **28/28 tests pass in 17 s.** Core is correct and demo-ready.
+- **Task 2 — skills:** installed explanation + build skills (see section 5).
+- **Task 1 — topic research:** surveyed 9 friend topics, proposed 4 unique
+  ideas, user chose NonceLeak (Topic 1).
+
+### Status: COMPLETE
+All deliverables done and verified: core library (28/28 tests), terminal demo,
+web app (all endpoints), benchmark data, README, launchers, IEEE LaTeX paper,
+Word paper. Eng. `eli5` was used to explain the four candidate topics; `docx`
+skill used to build the Word paper.
+
+### Possible next steps if asked
+- Add a figure image to the .docx (needs matplotlib or LibreOffice, not present).
+- Extend attack to single-bit leakage (needs BKZ/sieving — out of current scope).
+- Add P-521 curve to match the exact PuTTY CVE.
+- Fill in author name / institution placeholders in both papers before submission.
+
+---
+
+## 5. Skills installed and what each is for
+
+Installed under `../.agents/skills/` (symlinked to Claude Code).
+
+| Skill | Applied to which task |
+|---|---|
+| `find-skills` | Discovering/installing any further skills we need |
+| `eli5` | Explaining crypto concepts to the user in simple terms |
+| `cryptography` | Reference for lattice attacks / HNP / signature forgery (notes only, read before trusting) |
+| `academic-paper` | Structuring & writing the technical paper (full pipeline, IEEE) |
+| `scientific-writing` | Methodology / results / discussion sections with evidence provenance |
+| `literature-review` | Related-work section; finding & citing prior papers |
+| `latex-paper-en` | Typesetting the paper in LaTeX / IEEE, citations, tables, pseudocode |
+| `stride-threat-modeling` | The threat-model section (attacker capabilities, abuse paths) |
+| `security-threat-model` | Repo-grounded threat enumeration for the defence/audit part |
+| `diagnosing-bugs` | Debugging any failing code during the build |
+| `python-testing-patterns` | Designing the test suite / verification strategy |
+
+**Rule:** before writing the paper, invoke `academic-paper` / `latex-paper-en`;
+before the threat-model section, invoke the STRIDE skill; when stuck on a bug,
+invoke `diagnosing-bugs`.
+
+---
+
+## 6. How to run (will be finalised with README)
+- Tests: `py test_noncelib.py`
+- Terminal demo: `py demo_terminal.py`
+- Web demo: `py app.py` then open the printed `http://localhost:PORT`
