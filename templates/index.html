@@ -4,107 +4,150 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NonceLeak</title>
+  <meta name="description" content="Recovering an ECDSA private key from biased signature nonces, and the RFC 6979 fix.">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <div class="wrap">
+
   <header>
-    <div class="title">
-      <h1><span class="lock">🔓</span> NonceLeak</h1>
-      <span class="tag">CNS Internal Project</span>
-    </div>
-    <p class="subtitle">
-      ECDSA signs each message with a secret one-time random number — the
-      <b>nonce</b>. If the nonce is even slightly predictable (a few top bits
-      always zero, or reused), an attacker who sees only the <b>public</b>
-      signatures can recover the <b>private key</b> by solving the Hidden Number
-      Problem with lattice reduction (LLL). This live demo performs the real
-      attack, audits for it, and shows the RFC&nbsp;6979 fix.
+    <p class="eyebrow">Cryptography &amp; Network Security</p>
+    <h1>NonceLeak</h1>
+    <p class="lede">
+      Every ECDSA signature uses a one-time secret number called the nonce.
+      When the nonce is even slightly predictable, say a handful of bits that
+      are always zero, or one value signed twice, anyone holding the public
+      signatures can rebuild the private key. This page runs that attack on
+      keys generated here, flags the weak signatures with an auditing tool, and
+      shows the RFC&nbsp;6979 fix that closes the hole.
     </p>
   </header>
 
-  <div class="flow">
-    <span class="chip" id="f1">1 · Attack recovers the key</span>
-    <span class="chip" id="f2">2 · NonceAudit flags it</span>
-    <span class="chip" id="f3">3 · RFC 6979 fix defeats it</span>
-  </div>
+  <nav class="rail" aria-label="Demo progress">
+    <span class="step" id="r1"><span class="n">1</span>Recover the key</span>
+    <span class="step" id="r2"><span class="n">2</span>Audit the signatures</span>
+    <span class="step" id="r3"><span class="n">3</span>Apply the fix</span>
+  </nav>
 
-  <!-- controls -->
-  <div class="card">
-    <h2><span class="step-num">1</span>Create a vulnerable wallet</h2>
+  <!-- 1. build the signer ------------------------------------------------- -->
+  <section class="card">
+    <h2><span class="section-no">01</span>Build a leaky signer</h2>
+    <p class="card-sub">
+      Pick a curve and how the nonces are weakened, then sign a batch of
+      messages. The attacker will only ever get the public key and these
+      signatures.
+    </p>
+
     <div class="controls">
-      <div>
-        <label>Elliptic curve</label>
+      <div class="field">
+        <label class="cap" for="curve">Curve</label>
         <select id="curve">
-          <option value="secp256k1">secp256k1 (Bitcoin / Ethereum)</option>
-          <option value="p256">NIST P-256 (TLS / web)</option>
+          <option value="secp256k1">secp256k1 (Bitcoin, Ethereum)</option>
+          <option value="p256">NIST P-256 (TLS, passports)</option>
         </select>
-        <div class="hint">The curve used by real wallets and web servers.</div>
+        <div class="hint">The curve real wallets and web servers actually use.</div>
       </div>
-      <div>
-        <label>Leaked nonce bits: <b id="leakVal">32</b> (top bits forced to 0)</label>
-        <input type="range" id="leak" min="16" max="64" step="4" value="32">
-        <div class="hint">Fewer leaked bits ⇒ harder ⇒ more signatures needed.
-          Suggested signatures: <b id="recSigs">13</b>.</div>
-      </div>
-      <div>
-        <label>Signatures the attacker collects: <b id="sigsVal">14</b></label>
-        <input type="range" id="sigs" min="4" max="40" step="1" value="14">
-        <div class="hint">Estimated attack time: <b id="timeHint">~1-2 s</b>.</div>
-      </div>
-      <div style="display:flex; align-items:flex-end;">
-        <div class="btn-row">
-          <button class="primary" id="btnGen">Generate vulnerable wallet &amp; sign</button>
-          <button id="btnReuse">Simulate nonce reuse (PS3)</button>
+
+      <div class="field">
+        <label class="cap">Which bits leak</label>
+        <div class="seg" id="bias" role="group" aria-label="Nonce bias">
+          <button type="button" data-bias="msb" aria-pressed="true">Top bits (MSB)</button>
+          <button type="button" data-bias="lsb" aria-pressed="false">Bottom bits (LSB)</button>
         </div>
+        <div class="hint">Top-bit bias is the PuTTY CVE-2024-31497 shape; bottom-bit
+          bias comes from truncating RNG wrappers. Both are fatal.</div>
+      </div>
+
+      <div class="field">
+        <label class="cap">Leaked bits per nonce: <span class="val" id="leakVal">32</span></label>
+        <input type="range" id="leak" min="16" max="64" step="4" value="32">
+        <div class="hint">Fewer leaked bits means a harder attack, so the attacker
+          needs more signatures. Suggested: <b id="recSigs">13</b>.</div>
+      </div>
+
+      <div class="field">
+        <label class="cap">Signatures collected: <span class="val" id="sigsVal">14</span></label>
+        <input type="range" id="sigs" min="4" max="40" step="1" value="14">
+        <div class="hint">Estimated attack time: <b id="timeHint">under 2 s</b>.</div>
       </div>
     </div>
-  </div>
 
-  <!-- scenario -->
-  <div class="card hidden" id="scenario">
-    <h2><span class="step-num">2</span>The attacker's view (public data only)</h2>
+    <div class="btn-row" style="margin-top:22px">
+      <button class="btn primary" id="btnGen">Generate &amp; sign</button>
+      <button class="btn" id="btnReuse">Reuse one nonce instead</button>
+    </div>
+  </section>
+
+  <!-- 2. attacker view ---------------------------------------------------- -->
+  <section class="card hidden" id="scenario">
+    <h2><span class="section-no">02</span>What the attacker sees</h2>
+    <p class="card-sub">Public data only. The private key stays on the server
+      until the lattice pulls it out.</p>
     <div class="kv">
       <div class="k">Public key Q.x</div><div class="mono" id="pubx"></div>
       <div class="k">Private key d</div><div class="mono secret" id="privVal"></div>
       <div class="k">Scenario</div><div id="scMeta"></div>
     </div>
-    <p class="note"><b id="sigCount">0</b> valid ECDSA signatures (showing first rows):</p>
+    <p class="table-note"><b id="sigCount">0</b> valid ECDSA signatures collected
+      (first rows shown):</p>
     <div class="table-scroll">
       <table>
         <thead><tr><th>#</th><th>message</th><th>r</th><th>s</th></tr></thead>
         <tbody id="sigBody"></tbody>
       </table>
     </div>
-  </div>
+  </section>
 
-  <!-- actions -->
-  <div class="card hidden" id="actionsCard" style="display:block">
-    <h2><span class="step-num">3</span>Attack · Audit · Fix</h2>
-    <div class="btn-row">
-      <button class="primary" id="btnAttack">Run lattice attack 🔓</button>
-      <button id="btnAudit">Run NonceAudit 🛡️</button>
-      <button class="ok" id="btnFix">Apply RFC 6979 fix ✅</button>
+  <!-- 3. attack / audit / fix -------------------------------------------- -->
+  <section class="card hidden" id="actionsCard">
+    <h2><span class="section-no">03</span>Attack, audit, fix</h2>
+    <p class="card-sub">Run these in any order. The attack recovers the key, the
+      audit judges the batch on its own, and the fix re-signs so the attack
+      stops working.</p>
+    <div class="actions-grid">
+      <button class="btn primary" id="btnAttack">Run lattice attack</button>
+      <button class="btn" id="btnAudit">Run NonceAudit</button>
+      <button class="btn ghost-ok" id="btnFix">Apply RFC 6979 fix</button>
     </div>
-    <div class="result hidden" id="attackResult"></div>
-    <div class="result hidden" id="auditResult"></div>
-  </div>
 
-  <!-- chart -->
-  <div class="card">
-    <h2>Phase transition — how many signatures break the key?</h2>
+    <div class="result hidden" id="attackResult"></div>
+
+    <!-- forgery, revealed once the key is out -->
+    <div class="forge hidden" id="forgePanel">
+      <h3>Forge a signature with the stolen key</h3>
+      <p>The key is the whole prize. Type any message and sign it as the victim;
+        it will verify under their public key.</p>
+      <div class="forge-row">
+        <input type="text" id="forgeMsg" maxlength="140"
+               placeholder="Pay 1000 coins to the attacker" aria-label="Message to forge">
+        <button class="btn primary" id="btnForge">Sign as victim</button>
+      </div>
+      <div class="result hidden" id="forgeResult"></div>
+    </div>
+
+    <div class="result hidden" id="auditResult"></div>
+  </section>
+
+  <!-- 4. chart ------------------------------------------------------------ -->
+  <section class="card">
+    <h2><span class="section-no">04</span>How many signatures break the key</h2>
+    <p class="card-sub">Measured on secp256k1 with the exact integer LLL in this
+      build. The gap over the theoretical floor is the price of reliable
+      reduction.</p>
     <div class="chart-wrap"><div id="chart"></div></div>
-    <div class="note" id="chartLegend"></div>
-    <div class="note" id="chartNote"></div>
-  </div>
+    <div class="legend" id="chartLegend"></div>
+    <p class="note" id="chartNote"></p>
+  </section>
 
   <footer>
-    <p>Real-world cases this reproduces: Sony PS3 (2010), Android Bitcoin
-    wallets (2013), TPM-FAIL &amp; Minerva (2019), PuTTY
-    <b>CVE-2024-31497</b> (2024). Method: Breitner &amp; Heninger, “Biased Nonce
-    Sense” (2019); Nguyen &amp; Shparlinski (HNP). All computation is real ECDSA
-    + exact integer LLL, Python standard library only.</p>
+    <p>This reproduces, in simulation, the Sony PlayStation 3 key leak (2010),
+      the Android Bitcoin wallet thefts (2013), TPM-FAIL and Minerva (2019), and
+      PuTTY CVE-2024-31497 (2024).</p>
+    <p class="refs">Method: Nguyen and Shparlinski on the Hidden Number Problem;
+      Breitner and Heninger, “Biased Nonce Sense” (2019). Every number here comes
+      from real ECDSA and an exact integer LLL, Python standard library only.</p>
   </footer>
+
 </div>
 <script src="/static/app.js"></script>
 </body>
