@@ -11,6 +11,7 @@ Runs the full story in the terminal with no dependencies:
 
 Usage:  py demo_terminal.py            (default: secp256k1, 32-bit leak, 14 sigs)
         py demo_terminal.py --leak 24 --sigs 18 --curve p256
+        py demo_terminal.py --bias lsb   (bottom-bit leak instead of top-bit)
 """
 import argparse
 import time
@@ -35,14 +36,19 @@ def main():
     ap.add_argument("--curve", default="secp256k1", help="secp256k1 or p256")
     ap.add_argument("--leak", type=int, default=32, help="leaked top bits of nonce")
     ap.add_argument("--sigs", type=int, default=14, help="number of signatures")
+    ap.add_argument("--bias", default="msb", choices=("msb", "lsb"),
+                    help="which nonce bits leak: top (msb) or bottom (lsb)")
     args = ap.parse_args()
 
     c = nl.get_curve(args.curve)
 
+    where = "top" if args.bias == "msb" else "bottom"
+    rec = nl.estimate_signatures(c, args.leak)
     hr("NonceLeak  --  Breaking ECDSA via biased signature nonces")
     print(f"Curve            : {c.name}  ({c.bits}-bit)")
-    print(f"Leaked nonce bits: {args.leak}  (top {args.leak} bits of every k are 0)")
-    print(f"Signatures given : {args.sigs}")
+    print(f"Leaked nonce bits: {args.leak}  ({where} {args.leak} bits of every k "
+          f"are fixed, {args.bias.upper()} bias)")
+    print(f"Signatures given : {args.sigs}  (rule of thumb suggests >= {rec})")
     print("The attacker will see ONLY the public key and the signatures below.")
 
     # ---- 1. Victim key pair -------------------------------------------------
@@ -54,7 +60,8 @@ def main():
 
     # ---- 2. Vulnerable signing ----------------------------------------------
     hr("STEP 2  A buggy wallet signs messages with BIASED nonces")
-    sigs = nl.collect_signatures_biased(c, d, num=args.sigs, leak_bits=args.leak)
+    sigs = nl.collect_signatures_biased(c, d, num=args.sigs, leak_bits=args.leak,
+                                        bias=args.bias)
     print(f"  Produced {len(sigs)} valid ECDSA signatures. First three:")
     for s in sigs[:3]:
         ok = nl.verify(c, Q, s.h, s.r, s.s)
@@ -104,7 +111,7 @@ def main():
     hr("STEP 6  The fix: RFC 6979 deterministic nonces")
     safe = nl.collect_signatures_safe(c, d, num=args.sigs)
     print(f"  Re-signed the same messages with RFC 6979 nonces ({len(safe)} sigs).")
-    res2 = nl.attack(c, safe, leak_bits=args.leak, Q=Q)
+    res2 = nl.attack(c, safe, leak_bits=args.leak, Q=Q, bias=args.bias)
     rep3 = nl.audit(c, safe, Q=Q)
     print(f"  Lattice attack now succeeds? {res2.success}  (expected: False)")
     print(f"  NonceAudit verdict on fixed signatures: {rep3.verdict}")
