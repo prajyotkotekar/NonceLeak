@@ -204,18 +204,32 @@ def verify(c: Curve, Q: Point, h: int, r: int, s: int) -> bool:
 # ---------------------------------------------------------------------------
 # 4. Nonce generators
 # ---------------------------------------------------------------------------
-def biased_nonce(c: Curve, leak_bits: int) -> int:
+BIAS_MODES = ("msb", "lsb")
+
+
+def biased_nonce(c: Curve, leak_bits: int, bias: str = "msb") -> int:
     """
-    Simulate a faulty RNG whose top `leak_bits` bits are always zero.
-    Equivalently the nonce is uniform in [1, 2^(bits-leak_bits)).
-    This is the real-world bug behind CVE-2024-31497 (PuTTY) etc.
+    Simulate a faulty RNG that gives away `leak_bits` bits of every nonce.
+
+    bias="msb": the top `leak_bits` bits are always zero, so k is uniform in
+    [1, 2^(bits-leak_bits)). This is the shape of CVE-2024-31497 (PuTTY, where
+    a P-521 nonce was drawn from 512 bits) and of the Debian/Android RNG bugs.
+
+    bias="lsb": the bottom `leak_bits` bits are always zero, i.e. k is a
+    multiple of 2^leak_bits. Truncating or rounding RNG wrappers produce this,
+    and it is just as fatal: dividing out the known factor turns it back into
+    the same small-unknown problem.
     """
+    if bias not in BIAS_MODES:
+        raise ValueError("bias must be 'msb' or 'lsb', got %r" % (bias,))
     if not (0 <= leak_bits < c.bits):
-        raise ValueError("leak_bits out of range")
+        raise ValueError("leak_bits must be in [0, %d)" % c.bits)
     usable = c.bits - leak_bits
     k = secrets.randbits(usable)
     if k == 0:
         k = 1
+    if bias == "lsb":
+        k <<= leak_bits
     return k
 
 
@@ -268,7 +282,8 @@ def rfc6979_nonce(c: Curve, d: int, h: int) -> int:
 # 5. High-level signers used by the demo
 # ---------------------------------------------------------------------------
 def collect_signatures_biased(
-    c: Curve, d: int, num: int, leak_bits: int, prefix: str = "msg"
+    c: Curve, d: int, num: int, leak_bits: int, prefix: str = "msg",
+    bias: str = "msb"
 ) -> List[Signature]:
     """Produce `num` signatures from a vulnerable signer (leaky nonce)."""
     sigs: List[Signature] = []
@@ -276,7 +291,7 @@ def collect_signatures_biased(
     while len(sigs) < num:
         message = f"{prefix}-{i}".encode()
         h = hash_msg(c, message)
-        k = biased_nonce(c, leak_bits)
+        k = biased_nonce(c, leak_bits, bias=bias)
         try:
             r, s = sign_with_nonce(c, d, h, k)
         except ValueError:
@@ -406,55 +421,88 @@ class AttackResult:
     note: str = ""
 
 
-def _tu(c: Curve, sigs: List[Signature]):
-    """Return the HNP coefficients t_i = r_i/s_i, u_i = h_i/s_i (mod n)."""
+def _tu(c: Curve, sigs: List[Signature], leak_bits: int = 0,
+        bias: str = "msb"):
+    """
+    Return the HNP coefficients for the unknown-nonce equations.
+
+    Every signature gives  k_i = u_i + t_i*d (mod n)  with
+    t_i = r_i/s_i and u_i = h_i/s_i.
+
+    With an MSB bias the unknown is k_i itself, bounded by 2^(bits-leak).
+    With an LSB bias k_i = 2^leak * j_i, so multiplying through by the inverse
+    of 2^leak gives  j_i = u_i' + t_i'*d  with the same bound on j_i. Both
+    cases therefore reduce to one lattice problem, and every caller downstream
+    can treat the returned (t, u) as "coefficients of a small unknown".
+    """
     n = c.n
+    scale = 1
+    if bias == "lsb" and leak_bits:
+        scale = inv_mod(pow(2, leak_bits, n), n)
     t, u = [], []
     for sig in sigs:
         sinv = inv_mod(sig.s, n)
-        t.append((sinv * sig.r) % n)
-        u.append((sinv * sig.h) % n)
+        t.append((sinv * sig.r * scale) % n)
+        u.append((sinv * sig.h * scale) % n)
     return t, u
 
 
-def _build_hnp_basis(c: Curve, sigs: List[Signature], leak_bits: int
-                     ) -> List[List[int]]:
+def estimate_signatures(c: Curve, leak_bits: int, margin: float = 1.6) -> int:
+    """
+    Rule-of-thumb number of signatures for reliable LLL recovery.
+
+    The information-theoretic floor is ceil(bits / leak); in practice LLL needs
+    a constant factor more (about 1.6x with delta = 3/4) to make the target the
+    strictly shortest vector. Clamped to at least 3, which the lattice needs.
+    """
+    if leak_bits <= 0:
+        raise ValueError("leak_bits must be positive")
+    import math
+    return max(3, math.ceil(margin * c.bits / leak_bits))
+
+
+def _build_hnp_basis(c: Curve, sigs: List[Signature], leak_bits: int,
+                     bias: str = "msb", pivot: int = 0) -> List[List[int]]:
     """
     Build the HNP lattice as a compact, all-integer basis.
 
-    Each signature gives  k_i = u_i + t_i*d (mod n), with 0 <= k_i < K.
-    Eliminating the shared unknown d against signature 0 yields, for i>=1:
-        k_i == c_i + A_i*k_0  (mod n),   A_i = t_i/t_0,  c_i = u_i - A_i*u_0.
-    The private key never appears, so all unknowns (k_0..k_{m-1}) are small
-    (< K) and the entries stay ~n (= 2^bits) instead of n^2.
+    Each signature gives  k_i = u_i + t_i*d (mod n), with 0 <= k_i < K (after
+    the LSB case has been folded in by _tu, so k_i is the small unknown either
+    way). Eliminating the shared unknown d against the pivot signature yields,
+    for i != pivot:
+        k_i == c_i + A_i*k_pivot  (mod n),  A_i = t_i/t_pivot,
+                                            c_i = u_i - A_i*u_pivot.
+    The private key never appears, so all unknowns stay small (< K) and the
+    entries stay ~n (= 2^bits) instead of n^2.
 
-    Kannan-embedding basis, dimension (m+1) x (m+1):
-        row 0        : [ 1,  A_1,  A_2, ..., A_{m-1},  0 ]
-        row i (1..m-1): [ 0, ... n at col i ...,        0 ]
-        row m        : [ 0,  c_1,  c_2, ..., c_{m-1},   K ]   (embedding, weight K)
-    The target short vector is  [ -k_0, -k_1, ..., -k_{m-1}, K ].
+    `pivot` chooses which signature eliminates d. Rotating it gives the attack
+    a second lattice to try if the first reduction misses, at no extra cost.
+
+    Kannan-embedding basis, dimension (m+1) x (m+1); the pivot column holds the
+    leading 1 / embedding offset and the others hold n on the diagonal.
     """
     n = c.n
     m = len(sigs)
     K = 1 << (c.bits - leak_bits)
-    t, u = _tu(c, sigs)
-    t0inv = inv_mod(t[0], n)
-    A = [(t[i] * t0inv) % n for i in range(m)]          # A[0] == 1
-    cc = [(u[i] - A[i] * u[0]) % n for i in range(m)]   # cc[0] == 0
+    t, u = _tu(c, sigs, leak_bits, bias)
+    others = [i for i in range(m) if i != pivot]
+    tpinv = inv_mod(t[pivot], n)
+    A = {i: (t[i] * tpinv) % n for i in others}
+    cc = {i: (u[i] - A[i] * u[pivot]) % n for i in others}
 
     dim = m + 1
     basis: List[List[int]] = []
     row0 = [0] * dim
-    row0[0] = 1
-    for i in range(1, m):
+    row0[pivot] = 1
+    for i in others:
         row0[i] = A[i]
     basis.append(row0)
-    for i in range(1, m):
+    for i in others:
         row = [0] * dim
         row[i] = n
         basis.append(row)
     emb = [0] * dim
-    for i in range(1, m):
+    for i in others:
         emb[i] = cc[i]
     emb[m] = K
     basis.append(emb)
@@ -462,36 +510,39 @@ def _build_hnp_basis(c: Curve, sigs: List[Signature], leak_bits: int
 
 
 def attack(c: Curve, sigs: List[Signature], leak_bits: int,
-           Q: Point = None) -> AttackResult:
+           Q: Point = None, bias: str = "msb",
+           max_attempts: int = 3) -> AttackResult:
     """
-    Recover the private key from the given signatures, assuming each nonce has
-    `leak_bits` leading zero bits. If the public key Q is supplied, candidates
-    are verified against it (ground truth). Returns an AttackResult.
+    Recover the private key from the given signatures, assuming each nonce
+    gives away `leak_bits` bits (top bits for bias="msb", bottom bits for
+    bias="lsb"). If the public key Q is supplied, candidates are verified
+    against it (ground truth); otherwise a candidate is accepted when every
+    nonce it implies is small.
+
+    The reduction is retried up to `max_attempts` times with a rotated pivot
+    signature and a stronger delta, which rescues borderline cases (few spare
+    signatures) without slowing the common case: the first attempt is the cheap
+    delta = 3/4 and returns immediately when it works.
     """
     import time
     start = time.time()
     n = c.n
     m = len(sigs)
+    if m < 2:
+        return AttackResult(False, None, m, leak_bits, 0,
+                            time.time() - start, "need at least 2 signatures")
     K = 1 << (c.bits - leak_bits)
 
-    basis = _build_hnp_basis(c, sigs, leak_bits)
-    reduced = lll_reduce(basis)
-
-    # Precompute t_i, u_i for key recovery from a candidate nonce.
-    t, u = _tu(c, sigs)
+    # t_i, u_i in the same (bias-folded) convention used to build the lattice.
+    t, u = _tu(c, sigs, leak_bits, bias)
+    tinv = [inv_mod(ti, n) for ti in t]
 
     def key_consistent(dd: int) -> bool:
         if not (1 <= dd < n):
             return False
         if Q is not None:
             return scalar_mul(c, dd, generator(c)) == Q
-        # No public key given: accept if every nonce it implies is small.
-        ok = 0
-        for i in range(m):
-            k_i = (u[i] + t[i] * dd) % n
-            if k_i < K:
-                ok += 1
-        return ok == m
+        return all(((u[i] + t[i] * dd) % n) < K for i in range(m))
 
     def try_candidate(dd: int) -> Optional[int]:
         for cand in (dd % n, (-dd) % n):
@@ -499,25 +550,51 @@ def attack(c: Curve, sigs: List[Signature], leak_bits: int,
                 return cand
         return None
 
-    # Target short vector = [-k_0, -k_1, ..., -k_{m-1}, +/-K] (embedding col m).
-    tinv = [inv_mod(ti, n) for ti in t]
-    for row in reduced:
-        # Only consider vectors carrying the embedding marker (+/- K).
-        if abs(row[m]) != K:
-            continue
-        for i in range(m):
-            # row[i] == -/+ k_i; test both signs as a candidate nonce.
-            for k_i in (row[i] % n, (-row[i]) % n):
-                if 0 < k_i < K:
-                    dd = ((k_i - u[i]) * tinv[i]) % n
-                    got = try_candidate(dd)
-                    if got is not None:
-                        return AttackResult(True, got, m, leak_bits, len(basis),
-                                            time.time() - start,
-                                            "recovered via embedding")
+    attempts = max(1, min(max_attempts, m))
+    plans = []
+    for a in range(attempts):
+        delta = (3, 4) if a == 0 else (99, 100)
+        plans.append((a % m, delta))
 
-    return AttackResult(False, None, m, leak_bits, len(basis),
-                        time.time() - start, "lattice did not reveal the key")
+    dim = m + 1
+    last_note = "lattice did not reveal the key"
+    for pivot, delta in plans:
+        basis = _build_hnp_basis(c, sigs, leak_bits, bias=bias, pivot=pivot)
+        reduced = lll_reduce(basis, delta=delta)
+        for row in reduced:
+            if abs(row[m]) != K:          # carry the embedding marker only
+                continue
+            for i in range(m):
+                for k_i in (row[i] % n, (-row[i]) % n):
+                    if 0 < k_i < K:
+                        dd = ((k_i - u[i]) * tinv[i]) % n
+                        got = try_candidate(dd)
+                        if got is not None:
+                            return AttackResult(
+                                True, got, m, leak_bits, dim,
+                                time.time() - start,
+                                "recovered via embedding "
+                                "(pivot %d, delta %d/%d)"
+                                % (pivot, delta[0], delta[1]))
+
+    return AttackResult(False, None, m, leak_bits, dim,
+                        time.time() - start, last_note)
+
+
+# ---------------------------------------------------------------------------
+# 7b. Forgery: once d is known, sign anything (shows the real-world impact)
+# ---------------------------------------------------------------------------
+def forge_signature(c: Curve, d: int, message: bytes) -> Signature:
+    """
+    Produce a valid ECDSA signature on `message` with a recovered key `d`.
+    Uses an RFC 6979 nonce so the forgery itself is not self-incriminating.
+    This is what makes nonce leakage catastrophic: the attacker does not just
+    read the key, they can transfer funds or impersonate the victim at will.
+    """
+    h = hash_msg(c, message)
+    k = rfc6979_nonce(c, d, h)
+    r, s = sign_with_nonce(c, d, h, k)
+    return Signature(r=r, s=s, h=h, msg=message.decode("utf-8", "replace"), k=k)
 
 
 # ---------------------------------------------------------------------------
@@ -574,14 +651,33 @@ def recover_from_reuse(c: Curve, s1: Signature, s2: Signature,
     return None
 
 
-def _leak_candidates(c: Curve, m: int) -> List[int]:
+def _leak_candidates(c: Curve, m: int, max_probes: int = 7) -> List[int]:
     """
-    Leakage levels worth probing given m signatures. The lattice attack needs
-    about m >= 1.4 * bits / leak signatures, so only leak values the available
-    signatures can actually support are tried (keeps the audit bounded/fast).
+    Leakage levels worth probing given m signatures, smallest first.
+
+    The attack succeeds whenever the *assumed* leak is at or a little below the
+    true leak, so the audit does not need to hit the exact value: probing a
+    ladder from the smallest leak m can support and stopping at the first hit
+    catches any real bias at or above it. The number of rungs is capped so a
+    clean (SAFE) batch, which has to try every rung, still finishes quickly.
+
+    The smallest feasible leak is about 1.3 * bits / m (a looser constant than
+    the 1.6 rule of thumb, since the audit tolerates under-assuming); below that
+    m signatures cannot carry the lattice however the leak is set.
     """
-    anchors = [8, 10, 12, 16, 20, 24, 32, 48, 64, 96, 128]
-    return [L for L in anchors if L < c.bits and m >= 1.4 * c.bits / L]
+    if m < 2:
+        return []
+    import math
+    lo = max(8, int(math.floor(1.3 * c.bits / m)))
+    lo -= lo % 8               # snap down to a multiple of 8
+    lo = max(8, lo)
+    # Step 8 is safe because under-assuming the leak by up to ~8 bits still
+    # recovers, so each rung covers the 8 bits of true leak above it. This
+    # spans the whole UI range (16..64) and a couple of larger levels for
+    # command-line scenarios, in few enough probes that a SAFE batch stays fast.
+    rungs = list(range(lo, 65, 8)) + [96, 128]
+    rungs = [L for L in rungs if 0 < L < c.bits]
+    return rungs[:max_probes]
 
 
 def audit(c: Curve, sigs: List[Signature], Q: Point = None) -> AuditReport:
@@ -601,7 +697,7 @@ def audit(c: Curve, sigs: List[Signature], Q: Point = None) -> AuditReport:
     if reuse:
         i, j = reuse
         report.reused_nonce = True
-        d = recover_from_reuse(c, sigs[i], sigs[j])
+        d = recover_from_reuse(c, sigs[i], sigs[j], Q=Q)
         report.verdict = "CRITICAL"
         report.recovered_d = d
         report.details.append(
@@ -612,20 +708,23 @@ def audit(c: Curve, sigs: List[Signature], Q: Point = None) -> AuditReport:
 
     candidates = _leak_candidates(c, len(sigs))
     report.details.append(
-        f"Probing leakage levels {candidates} (bounded by signature count)."
+        f"Probing leakage levels {candidates} (bounded by signature count), "
+        f"testing both MSB and LSB nonce bias."
     )
     for leak in candidates:
-        res = attack(c, sigs, leak, Q=Q)
-        if res.success:
-            report.verdict = "VULNERABLE"
-            report.recovered_d = res.recovered_d
-            report.tested_leak_bits = leak
-            report.details.append(
-                f"Lattice attack SUCCEEDED assuming >= {leak} leaked nonce bit(s) "
-                f"using {len(sigs)} signatures (lattice dim {res.lattice_dim}, "
-                f"{res.seconds:.2f}s). These signatures expose the private key."
-            )
-            return report
+        for bias in ("msb", "lsb"):
+            res = attack(c, sigs, leak, Q=Q, bias=bias, max_attempts=1)
+            if res.success:
+                report.verdict = "VULNERABLE"
+                report.recovered_d = res.recovered_d
+                report.tested_leak_bits = leak
+                report.details.append(
+                    f"Lattice attack SUCCEEDED assuming >= {leak} leaked nonce "
+                    f"bit(s), {bias.upper()} bias, using {len(sigs)} signatures "
+                    f"(lattice dim {res.lattice_dim}, {res.seconds:.2f}s). "
+                    f"These signatures expose the private key."
+                )
+                return report
 
     report.details.append(
         "No key recovery under nonce reuse or lattice analysis. "
